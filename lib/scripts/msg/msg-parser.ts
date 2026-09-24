@@ -1,9 +1,8 @@
 import { CompoundFile } from "./compound-file/compound-file";
-import { TEXT_DECODER } from "./compound-file/constants/text-decoder";
 import type { DirectoryEntry } from "./compound-file/directory/types/directory-entry";
 import { ATTACH_PROPERTIES, PropertySource, RECIP_PROPERTIES, ROOT_PROPERTIES, type Property } from "./streams/property/properties";
 import { getPropertyStreamEntry } from "./streams/property/property-stream";
-import { PtypBinary, PtypObject, PtypString, PtypTime, type PropertyType } from "./streams/property/property-types";
+import { PtypBinary, PtypObject, PtypString, PtypString8, PtypTime, type PropertyType } from "./streams/property/property-types";
 import type { PropertyStreamEntry } from "./streams/property/types/property-stream-entry";
 import type { Attachment, Message, MessageContent, Recipient } from "./types/message";
 
@@ -54,10 +53,20 @@ function getValues<T>(file: CompoundFile, dir: DirectoryEntry, properties: Prope
 function getValue<T>(file: CompoundFile, properties: Property[], dir: DirectoryEntry, entry: PropertyStreamEntry): T {
   return properties.reduce((acc, p) => {
     if (p.source == PropertySource.Stream) {
-      const streamName = `__substg1.0_${p.id.padStart(4, "0")}${p.type.id.toString(16).padStart(4, "0")}`;
-      const entry = file.directory.get(streamName, dir.childId, false);
-      if (!entry) return acc;
-      acc[p.name as keyof T] = getValueFromStream(file, entry, p.type) as T[keyof T];
+      const types = p.type === PtypString
+        ? [PtypString, PtypString8, ...(p.name === "bodyHTML" ? [PtypBinary] : [])]
+        : [p.type];
+      for (const type of types) {
+        const streamName = `__substg1.0_${p.id.padStart(4, "0")}${type.id.toString(16).padStart(4, "0")}`;
+        const stream = file.directory.get(streamName, dir.childId, false);
+        if (!stream) continue;
+        let value = getValueFromStream(file, stream, type, getEncoding(entry, p.name));
+        if (p.name === "bodyHTML" && value instanceof DataView) {
+          value = new TextDecoder(getEncoding(entry, p.name)).decode(value).replace(/\0+$/, "");
+        }
+        acc[p.name as keyof T] = value as T[keyof T];
+        break;
+      }
     } else {
       const value = getValueFromProperty(entry, p);
       if (!value) return acc;
@@ -81,15 +90,17 @@ function getValueFromProperty(entry: PropertyStreamEntry, property: Property) {
   }  
 }
 
-function getValueFromStream(file: CompoundFile, entry: DirectoryEntry, type: PropertyType)  {
+function getValueFromStream(file: CompoundFile, entry: DirectoryEntry, type: PropertyType, encoding: string)  {
   switch (type) {
-    case PtypString: {
+    case PtypString:
+    case PtypString8: {
+      const decoder = new TextDecoder(type === PtypString ? "utf-16le" : encoding);
       let value = "";
       file.readStream(entry, (offset, bytes) => {
-        value += TEXT_DECODER.decode(new DataView(file.view.buffer, offset, bytes));
+        value += decoder.decode(new DataView(file.view.buffer, offset, bytes), { stream: true });
       });
 
-      return value;
+      return (value + decoder.decode()).replace(/\0+$/, "");
     };
     case PtypBinary: {
       const chunks = new Uint8Array(Number(entry.streamSize));
@@ -107,4 +118,22 @@ function getValueFromStream(file: CompoundFile, entry: DirectoryEntry, type: Pro
     }
     default: return null;
   };
+}
+
+function getEncoding(entry: PropertyStreamEntry, name: string): string {
+  const messageCodepage = entry?.data.get("3ffd")?.valueOrSize;
+  const codepage = Number((name === "body" || name === "bodyHTML")
+    ? entry?.data.get("3fde")?.valueOrSize ?? messageCodepage ?? 1252
+    : messageCodepage ?? 1252);
+  const labels: Record<number, string> = {
+    65001: "utf-8", 1200: "utf-16le", 1201: "utf-16be",
+    20127: "ascii", 28591: "iso-8859-1", 932: "shift_jis",
+    936: "gbk", 949: "euc-kr", 950: "big5",
+  };
+  const label = labels[codepage] ?? `windows-${codepage}`;
+  try {
+    return new TextDecoder(label).encoding;
+  } catch {
+    return "windows-1252";
+  }
 }
