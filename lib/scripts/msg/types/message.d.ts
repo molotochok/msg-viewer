@@ -10,9 +10,9 @@ export interface MessageContent {
   subject: string,
   senderName: string,
   senderEmail: string,
-  body: string,
-  bodyHTML: string,
-  bodyRTF: Buffer,
+  body?: string,
+  bodyHTML?: string,
+  bodyRTF?: DataView,
   headers: string,
   toRecipients: string,
   ccRecipients: string

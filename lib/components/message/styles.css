@@ -48,3 +48,15 @@
   flex-wrap: wrap;
   gap: 7px;
 }
+
+.msg-content-html {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 60vh;
+  margin-top: 16px;
+  padding: 0;
+  border: 0;
+  background: white;
+  color-scheme: light;
+}
